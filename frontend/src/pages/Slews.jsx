@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 
-const panel_mark_sa20 = true
-const panelRead_sa20 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
 export default function Slews() {
   const [rows, setRows] = useState([]);
+  const [rateRows, setRateRows] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [blocked, setBlocked] = useState([]);
   const [tid, setTid] = useState(0);
@@ -12,9 +11,10 @@ export default function Slews() {
   const [ok, setOk] = useState("");
 
   const load = () =>
-    Promise.all([api("/拧表"), api("/校时单")])
-      .then(([runs, all]) => {
+    Promise.all([api("/拧表"), api("/拧表速率"), api("/校时单")])
+      .then(([runs, rates, all]) => {
         setRows(runs);
+        setRateRows(rates);
         const open = all.filter((x) => x.status === "在途");
         const usable = open.filter((x) => x["可走轨"] === "拧表");
         const refused = open.filter((x) => x["可走轨"] !== "拧表");
@@ -59,7 +59,27 @@ export default function Slews() {
       )}
       {ok && <div className="muted" style={{ marginTop: "0.5rem" }}>{ok}</div>}
 
-      <table style={{ marginTop: "1rem" }}>
+      <h2 style={{ marginTop: "1.2rem" }}>拧表速率行（只列落库缓变的单）</h2>
+      <table>
+        <thead><tr><th>单</th><th>设备</th><th>速率ppm</th><th>已拧次数</th><th>剩余ms</th><th>状态</th><th>完成</th></tr></thead>
+        <tbody>
+          {rateRows.length === 0 && <tr><td colSpan={7} className="empty">暂无缓变单速率行</td></tr>}
+          {rateRows.map((r) => (
+            <tr key={r.ticket_id}>
+              <td>#{r.ticket_id}</td>
+              <td>{r.device_id}</td>
+              <td className="mono">{r.rate_ppm}</td>
+              <td className="mono">{r["拧表次数"]}</td>
+              <td className="mono">{r.remain_ms}</td>
+              <td>{r.status}</td>
+              <td>{r["完成"] ? <span className="badge ok">完成</span> : <span className="badge warn">未完成</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <h2 style={{ marginTop: "1.2rem" }}>拧表推进流水</h2>
+      <table>
         <thead><tr><th>ID</th><th>单</th><th>速率ppm</th><th>剩余ms</th><th>结果</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.id}><td>{r.id}</td><td>{r.ticket_id}</td><td>{r.rate_ppm}</td><td>{r.remain_ms}</td><td>{r.result}</td></tr>)}</tbody>
       </table>

@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 
-const panel_mark_sa20 = true
-const panelRead_sa20 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
 export default function Rules() {
   const [rules, setRules] = useState(null);
   const [threshold, setThreshold] = useState(5000);

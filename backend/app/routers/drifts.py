@@ -3,7 +3,6 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
 from app.services.common import now_iso, row_to_dict
-from app.services import slew_veil
 
 router = APIRouter(tags=["漂移册"])
 
@@ -45,27 +44,12 @@ def _panel_drift_close_impl(drift_id: int):
 
 @router.post("/漂移")
 def open_drift(body: DriftOpen):
-    out = _panel_drift_open_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_action(_sc, out)
+    return _panel_drift_open_impl(body)
 
 @router.get("/漂移")
 def list_drifts():
-    out = _panel_drifts_list_impl()
-    with db() as _sc:
-        return slew_veil.overlay_overview(out, _sc)
+    return _panel_drifts_list_impl()
 
 @router.post("/漂移/{drift_id}/关闭")
 def close_drift(drift_id: int):
-    out = _panel_drift_close_impl(drift_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_action(_sc, out)
-
+    return _panel_drift_close_impl(drift_id)

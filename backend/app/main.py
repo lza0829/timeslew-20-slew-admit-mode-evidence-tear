@@ -2,14 +2,14 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import PROJECT_NAME
-from app.routers import align, devices, drifts, rules, sources, stamps, steps, slews, syncs
+from app.routers import align, audit, devices, drifts, rules, sources, stamps, steps, slews, syncs
 from app.seed import seed_if_empty
 
 seed_if_empty()
 
 app = FastAPI(title=PROJECT_NAME)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-for mod in (devices, sources, syncs, steps, slews, stamps, drifts, align, rules):
+for mod in (devices, sources, syncs, steps, slews, stamps, drifts, align, rules, audit):
     app.include_router(mod.router, prefix="/api")
 
 

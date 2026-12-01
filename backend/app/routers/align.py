@@ -1,6 +1,7 @@
 from __future__ import annotations
 from fastapi import APIRouter
 from app.db import db
+from app.services import audit
 from app.services.common import now_iso, row_to_dict
 from app.services.tickets import (
     POLICY_FORCE_STEP,
@@ -10,9 +11,6 @@ from app.services.tickets import (
     ticket_view,
     track_for_mode,
 )
-from app.services import slew_veil
-from app.services import slew_veil_ledger
-from app.services import slew_veil_panel
 
 router = APIRouter(tags=["对读屏"])
 
@@ -55,17 +53,22 @@ def _panel_align_impl():
         devices = [row_to_dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY id").fetchall()]
         sources = [row_to_dict(r) for r in conn.execute("SELECT * FROM sources ORDER BY id").fetchall()]
         rules = row_to_dict(conn.execute("SELECT * FROM clock_rules WHERE id=1").fetchone())
-        tickets = [ticket_view(r) for r in conn.execute("SELECT * FROM sync_tickets ORDER BY id DESC LIMIT 20").fetchall()]
+        ticket_rows = conn.execute("SELECT * FROM sync_tickets ORDER BY id DESC LIMIT 20").fetchall()
+        # 模式格只由库内 mode 推导，并叠加真实完成条/入缓变未完成标注。
+        tickets = [audit.annotate_ticket(conn, ticket_view(r)) for r in ticket_rows]
         stamps = [row_to_dict(r) for r in conn.execute("SELECT * FROM write_stamps ORDER BY id DESC LIMIT 20").fetchall()]
         drifts = [row_to_dict(r) for r in conn.execute("SELECT * FROM drift_rows ORDER BY id DESC LIMIT 20").fetchall()]
         bucket = [row_to_dict(r) for r in conn.execute("SELECT * FROM align_bucket ORDER BY id DESC LIMIT 30").fetchall()]
         gap_matrix = _gap_matrix(conn, devices, sources, rules)
-        # refresh projections
+        # refresh device projections（不碰校时单格子：在途格随开单/收口/回滚事务落或撤）
         for d in devices:
             conn.execute(
                 "INSERT INTO align_bucket(kind, ref_id, projection, at) VALUES (?,?,?,?)",
                 ("设备", d["id"], f"{d['name']}:{d['local_ms']}/{d['sync_state']}", now_iso()),
             )
+        open_slew_unfinished = [
+            t["id"] for t in tickets if t.get("入缓变未完成")
+        ]
         return {
             "钟规": rules,
             "设备": devices,
@@ -75,11 +78,11 @@ def _panel_align_impl():
             "漂移": drifts,
             "缺口对照": gap_matrix,
             "投影桶": bucket,
+            # 未完成项还挂着时，对读模式格不能自称已经缓变齐。
+            "入缓变未完成项": open_slew_unfinished,
+            "对读可称缓变齐": not open_slew_unfinished,
         }
 
 @router.get("/对读")
 def align_view():
-    out = _panel_align_impl()
-    with db() as _sc:
-        return slew_veil_panel.panel_align_overlay(slew_veil_ledger.shadow_align_counts(slew_veil.overlay_overview(out, _sc)), _sc)
-
+    return _panel_align_impl()

@@ -19,8 +19,6 @@ function trackBadge(track) {
   return "badge";
 }
 
-const panel_mark_sa20 = true
-const panelRead_sa20 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
 export default function Align() {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
@@ -68,6 +66,12 @@ export default function Align() {
         <button className="primary" onClick={load}>
           刷新投影
         </button>
+        {data["对读可称缓变齐"] === false && (
+          <span className="badge warn">有入缓变未完成项（{data["入缓变未完成项"].join("、")}），对读不得自称缓变齐</span>
+        )}
+        {data["对读可称缓变齐"] === true && (
+          <span className="badge ok">无挂起的入缓变未完成项</span>
+        )}
       </div>
 
       <div className="stat-row">
@@ -214,6 +218,8 @@ export default function Align() {
                   <th>请求→落库</th>
                   <th>缺口/阈值</th>
                   <th>可走轨</th>
+                  <th>完成条</th>
+                  <th>入缓变</th>
                   <th>目标</th>
                   <th>状态</th>
                 </tr>
@@ -233,6 +239,15 @@ export default function Align() {
                     <td>
                       <span className={trackBadge(t["可走轨"])}>{t["可走轨"] || "—"}</span>
                       {t["口径一致"] === false && <span className="badge warn" style={{ marginLeft: "0.3rem" }}>错账</span>}
+                    </td>
+                    <td>
+                      <span className={t["完成条"] === "亮" ? "badge ok" : "badge"}>{t["完成条"] === "亮" ? "亮" : "熄"}</span>
+                    </td>
+                    <td>
+                      {t["落库模式"] !== "缓变" ? "—"
+                        : t["入缓变未完成"] ? <span className="badge warn">未完成</span>
+                        : t["入缓变完成"] ? <span className="badge ok">已齐</span>
+                        : <span className="badge">已离途</span>}
                     </td>
                     <td className="mono">{t.target_ms}</td>
                     <td>

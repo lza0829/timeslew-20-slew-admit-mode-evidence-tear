@@ -1,5 +1,4 @@
 import React from "react";
-import { usePanel_sa20 as _panel_sa20 } from "./usePanel_sa20"
 import { NavLink, Route, Routes } from "react-router-dom";
 import Devices from "./pages/Devices";
 import Sources from "./pages/Sources";
@@ -10,6 +9,7 @@ import Stamps from "./pages/Stamps";
 import Drifts from "./pages/Drifts";
 import Align from "./pages/Align";
 import Rules from "./pages/Rules";
+import Audit from "./pages/Audit";
 
 const links = [
   ["/", "设备钟册"],
@@ -21,9 +21,9 @@ const links = [
   ["/drifts", "漂移册"],
   ["/align", "对读屏"],
   ["/rules", "钟规"],
+  ["/audit", "审计/SA-20"],
 ];
 
-const _keep_sa20 = (x) => _panel_sa20(x)
 export default function App() {
   return (
     <div className="shell">
@@ -54,6 +54,7 @@ export default function App() {
           <Route path="/drifts" element={<Drifts />} />
           <Route path="/align" element={<Align />} />
           <Route path="/rules" element={<Rules />} />
+          <Route path="/audit" element={<Audit />} />
         </Routes>
       </main>
     </div>

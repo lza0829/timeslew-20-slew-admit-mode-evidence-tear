@@ -2,6 +2,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.db import db
+from app.services import audit
 from app.services.common import now_iso, row_to_dict
 from app.services.tickets import (
     MODES,
@@ -15,7 +16,6 @@ from app.services.tickets import (
     ticket_view,
     track_for_mode,
 )
-from app.services import slew_veil
 
 router = APIRouter(tags=["校时单"])
 
@@ -57,7 +57,7 @@ def _snapshot(conn, device, source, requested: str) -> dict:
 def _panel_tickets_impl():
     with db() as conn:
         rows = conn.execute("SELECT * FROM sync_tickets ORDER BY id DESC").fetchall()
-        return [ticket_view(r) for r in rows]
+        return [audit.annotate_ticket(conn, ticket_view(r)) for r in rows]
 
 
 def _panel_preview_impl(device_id: int, source_id: int, mode: str = "缓变"):
@@ -90,21 +90,24 @@ def _panel_open_impl(body: OpenSync):
     if body.mode not in MODES:
         raise HTTPException(400, "mode 只能是 步进 或 缓变")
     with db() as conn:
-        # 先拿写锁：度量、取阈、落单、投影必须在同一事务里，避免阈值半改被读穿。
-        conn.execute("BEGIN IMMEDIATE")
         device = conn.execute("SELECT * FROM devices WHERE id=?", (body.device_id,)).fetchone()
         source = conn.execute("SELECT * FROM sources WHERE id=?", (body.source_id,)).fetchone()
         if not device or not source:
             raise HTTPException(404, "设备或源钟不存在")
         if not source["reachable"]:
+            # 只读检查，写锁外即可；拒绝留痕由路由层在独立事务补。
             raise HTTPException(409, "源钟不可达")
+
+        # 拿写锁：在途单占用检查、度量、取阈、落单、投影、审计同一事务，
+        # 两个并发开单在此串行，先到者占单、后到者被挡，不会双双落库。
+        conn.execute("BEGIN IMMEDIATE")
         open_n = conn.execute(
             "SELECT COUNT(*) AS c FROM sync_tickets WHERE device_id=? AND status='在途'",
             (body.device_id,),
         ).fetchone()["c"]
         if open_n:
+            # 步进单（或任何在途单）上再点开单/入缓变：硬拒。
             raise HTTPException(409, "该设备已有在途校时单")
-
         snap = _snapshot(conn, device, source, body.mode)
         mode = snap["mode"]
         detail = (
@@ -150,6 +153,11 @@ def _panel_open_impl(body: OpenSync):
                 now_iso(),
             ),
         )
+        audit.record_audit(
+            conn, audit.EV_OPEN,
+            "入缓变" if mode == "缓变" else "入步进",
+            detail, ticket_id=tid, device_id=body.device_id, mode=mode,
+        )
         return ticket_detail(conn.execute("SELECT * FROM sync_tickets WHERE id=?", (tid,)).fetchone())
 
 
@@ -159,7 +167,7 @@ def get_ticket(ticket_id: int):
         t = conn.execute("SELECT * FROM sync_tickets WHERE id=?", (ticket_id,)).fetchone()
         if not t:
             raise HTTPException(404, "校时单不存在")
-        return ticket_detail(t)
+        return audit.annotate_ticket(conn, ticket_detail(t))
 
 
 @router.get("/校时单/{ticket_id}/可走轨")
@@ -202,6 +210,12 @@ def _panel_close_impl(ticket_id: int):
             ("已收口", now_iso(), ticket_id),
         )
         conn.execute("UPDATE devices SET sync_state=? WHERE id=?", ("空闲", t["device_id"]))
+        # 收口即完成条熄灭：对读投影的在途格子一并撤掉，页面不再把这单说成在途/入缓变未完成。
+        conn.execute("DELETE FROM align_bucket WHERE kind=? AND ref_id=?", ("校时单", ticket_id))
+        audit.record_audit(
+            conn, audit.EV_CLOSE, "完成", "校时单收口，完成条熄灭，撤在途投影",
+            ticket_id=ticket_id, device_id=t["device_id"], mode=t["mode"],
+        )
         return ticket_detail(conn.execute("SELECT * FROM sync_tickets WHERE id=?", (ticket_id,)).fetchone())
 
 
@@ -212,6 +226,7 @@ def _panel_rollback_impl(ticket_id: int):
             raise HTTPException(404, "校时单不存在")
         if t["status"] != "在途":
             raise HTTPException(409, "仅在途单可回滚")
+        before_mode = t["mode"]
         conn.execute(
             "UPDATE sync_tickets SET status=?, closed_at=?, detail=? WHERE id=?",
             ("已回滚", now_iso(), (t["detail"] or "") + " | 失败回滚", ticket_id),
@@ -219,51 +234,48 @@ def _panel_rollback_impl(ticket_id: int):
         conn.execute("UPDATE devices SET sync_state=? WHERE id=?", ("空闲", t["device_id"]))
         # 回滚后对读投影不得仍挂着这张单的在途格子。
         conn.execute("DELETE FROM align_bucket WHERE kind=? AND ref_id=?", ("校时单", ticket_id))
+        audit.record_audit(
+            conn, audit.EV_ROLLBACK, "已回滚",
+            f"失败回滚，开单前水位恢复；回滚前落库 mode={before_mode}",
+            ticket_id=ticket_id, device_id=t["device_id"], mode=before_mode,
+        )
         return ticket_detail(conn.execute("SELECT * FROM sync_tickets WHERE id=?", (ticket_id,)).fetchone())
 
 @router.post("/校时单")
 def open_ticket(body: OpenSync):
-    out = _panel_open_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_action(_sc, out)
+    try:
+        return _panel_open_impl(body)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            # 前置硬拒（源钟不可达 / 已有在途单上再点入缓变）：独立事务留痕，可回看。
+            audit.record_refusal(
+                f"开单/入缓变被拒：{exc.detail}",
+                device_id=body.device_id,
+            )
+        raise
 
 @router.get("/校时单")
 def list_tickets():
-    out = _panel_tickets_impl()
-    with db() as _sc:
-        return slew_veil.overlay_overview(out, _sc)
+    return _panel_tickets_impl()
 
 @router.post("/校时单/{ticket_id}/收口")
 def close_ticket(ticket_id: int):
-    out = _panel_close_impl(ticket_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_action(_sc, out)
+    try:
+        return _panel_close_impl(ticket_id)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            audit.record_refusal(f"收口被拒：{exc.detail}", ticket_id=ticket_id)
+        raise
 
 @router.post("/校时单/{ticket_id}/失败回滚")
 def rollback_ticket(ticket_id: int):
-    out = _panel_rollback_impl(ticket_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_action(_sc, out)
+    try:
+        return _panel_rollback_impl(ticket_id)
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            audit.record_refusal(f"回滚被拒：{exc.detail}", ticket_id=ticket_id)
+        raise
 
 @router.get("/开单预检")
 def preview_open(device_id: int, source_id: int, mode: str = "缓变"):
-    out = _panel_preview_impl(device_id, source_id, mode)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_probe(_sc, out)
-
+    return _panel_preview_impl(device_id, source_id, mode)

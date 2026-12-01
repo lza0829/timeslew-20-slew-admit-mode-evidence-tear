@@ -2,9 +2,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
+from app.services import audit
 from app.services.common import row_to_dict
 from app.services.tickets import MODES, POLICIES
-from app.services import slew_veil
 
 router = APIRouter(tags=["钟规"])
 
@@ -25,6 +25,7 @@ def _panel_rules_get_impl():
 def _panel_rules_impl(body: RulesPatch):
     with db() as conn:
         # 改阈与开单在同一把写锁上串行：开单要么看到旧阈，要么看到新阈，不会读到半截。
+        # 改阈与入缓变写到一半失败时，本事务整体回滚，在途单 mode 仍是开单前水位。
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM clock_rules WHERE id=1").fetchone()
         if not row:
@@ -52,21 +53,16 @@ def _panel_rules_impl(body: RulesPatch):
             """,
             (default_mode, step_threshold_ms, slew_rate_ppm, stamp_follow, over_threshold_policy),
         )
+        audit.record_audit(
+            conn, audit.EV_RULES, "改钟规",
+            f"阈值={step_threshold_ms}ms; 口径={over_threshold_policy}; 拧速={slew_rate_ppm}ppm",
+        )
         return row_to_dict(conn.execute("SELECT * FROM clock_rules WHERE id=1").fetchone())
 
 @router.patch("/钟规")
 def patch_rules(body: RulesPatch):
-    out = _panel_rules_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return slew_veil.after_policy(_sc, out)
+    return _panel_rules_impl(body)
 
 @router.get("/钟规")
 def get_rules():
-    out = _panel_rules_get_impl()
-    with db() as _sc:
-        return slew_veil.overlay_overview(out, _sc)
-
+    return _panel_rules_get_impl()

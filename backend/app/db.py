@@ -120,6 +120,16 @@ def init_schema(conn: sqlite3.Connection) -> None:
           stamp_follow TEXT NOT NULL DEFAULT '跟新钟',
           over_threshold_policy TEXT NOT NULL DEFAULT '强制步进'
         );
+        CREATE TABLE IF NOT EXISTS audit_events (
+          id INTEGER PRIMARY KEY,
+          ticket_id INTEGER,
+          device_id INTEGER,
+          mode TEXT,
+          kind TEXT NOT NULL,
+          result TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          at TEXT NOT NULL
+        );
         """
     )
     _ensure_columns(conn)

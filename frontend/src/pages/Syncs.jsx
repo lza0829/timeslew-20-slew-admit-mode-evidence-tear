@@ -13,8 +13,6 @@ function trackBadge(track) {
   return "badge";
 }
 
-const panel_mark_sa20 = true
-const panelRead_sa20 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
 export default function Syncs() {
   const [rows, setRows] = useState([]);
   const [devices, setDevices] = useState([]);
@@ -158,7 +156,7 @@ export default function Syncs() {
         <thead>
           <tr>
             <th>ID</th><th>设备</th><th>请求模式</th><th>落库模式</th><th>缺口/阈值</th><th>超阈</th>
-            <th>口径</th><th>可走轨</th><th>状态</th><th>目标ms</th><th>动作</th>
+            <th>口径</th><th>可走轨</th><th>完成条</th><th>入缓变</th><th>状态</th><th>目标ms</th><th>动作</th>
           </tr>
         </thead>
         <tbody>
@@ -172,6 +170,17 @@ export default function Syncs() {
               <td>{t["超阈"] == null ? "—" : t["超阈"] ? "是" : "否"}</td>
               <td>{t["口径"] || "—"}</td>
               <td><span className={trackBadge(t["可走轨"])}>{t["可走轨"] || "—"}</span></td>
+              <td>
+                <span className={t["完成条"] === "亮" ? "badge ok" : "badge"}>
+                  {t["完成条"] === "亮" ? "亮" : "熄"}
+                </span>
+              </td>
+              <td>
+                {t["落库模式"] !== "缓变" ? "—"
+                  : t["入缓变未完成"] ? <span className="badge warn">未完成</span>
+                  : t["入缓变完成"] ? <span className="badge ok">已齐</span>
+                  : <span className="badge">已离途</span>}
+              </td>
               <td>{t.status}</td>
               <td className="mono">{t.target_ms}</td>
               <td className="row" style={{ marginTop: 0 }}>
